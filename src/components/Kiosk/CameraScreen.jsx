@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Camera, RefreshCw, FlipHorizontal, AlertCircle } from 'lucide-react';
 import { playCountdownBeep, playShutterSound } from '../../utils/audio.js';
+import {
+  getCameraStatus,
+  captureWithCamera,
+  loadPhotoAsDataUrl,
+  liveviewUrl,
+} from '../../services/cameraBridge.js';
 
 /**
  * CameraScreen component (JavaScript)
@@ -32,6 +38,23 @@ export function CameraScreen({
 
   const fallbackCanvasRef = useRef(null);
 
+  // DSLR via gphoto2 bridge. Falls back to the webcam when it is not reachable.
+  const wantDslr = settings.cameraSource === 'gphoto2';
+  const [dslrState, setDslrState] = useState(wantDslr ? 'checking' : 'off'); // checking | ready | unavailable | off
+  const [dslrModel, setDslrModel] = useState('');
+  const [dslrError, setDslrError] = useState('');
+  const [liveviewSrc, setLiveviewSrc] = useState('');
+  const [isCapturing, setIsCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState('');
+  const mountedRef = useRef(true);
+  const useDslr = dslrState === 'ready';
+
+  // Clearing src on detach closes the MJPEG connection so the bridge can stop live view.
+  const liveviewRef = useCallback((el) => {
+    if (!el) return undefined;
+    return () => el.removeAttribute('src');
+  }, []);
+
   const startCamera = useCallback(async () => {
     try {
       if (streamRef.current) {
@@ -60,14 +83,54 @@ export function CameraScreen({
     }
   }, [settings.selectedCameraDeviceId]);
 
-  useEffect(() => {
+  const connectDslr = useCallback(async () => {
+    setDslrState('checking');
+    setDslrError('');
+    try {
+      const status = await getCameraStatus();
+      if (!mountedRef.current) return;
+      if (!status.connected) throw new Error(status.error || 'Kamera DSLR tidak terdeteksi.');
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+      setDslrModel(status.cameras[0]?.model || 'DSLR');
+      setLiveviewSrc(liveviewUrl());
+      setDslrState('ready');
+    } catch (err) {
+      if (!mountedRef.current) return;
+      console.warn('DSLR bridge unavailable, falling back to webcam', err);
+      setDslrError(err.message);
+      setDslrState('unavailable');
+      startCamera();
+    }
+  }, [startCamera]);
+
+  const handleLiveviewError = useCallback(() => {
+    if (!mountedRef.current || !liveviewSrc) return;
+    setDslrError('Live view DSLR terputus.');
+    setDslrState('unavailable');
     startCamera();
+  }, [liveviewSrc, startCamera]);
+
+  const restartCamera = () => {
+    setCaptureError('');
+    if (wantDslr) connectDslr();
+    else startCamera();
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    if (wantDslr) connectDslr();
+    else startCamera();
     return () => {
+      mountedRef.current = false;
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [startCamera]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantDslr]);
 
   useEffect(() => {
     if (!isSimulatedStream) return;
@@ -138,7 +201,53 @@ export function CameraScreen({
     return () => cancelAnimationFrame(animId);
   }, [isSimulatedStream]);
 
+  const commitPhoto = useCallback(
+    (dataUrl) => {
+      if (isRetakeSingle) {
+        const updated = [...capturedPhotos];
+        updated[retakeSlotIndex] = dataUrl;
+        onCompleteCapture(updated);
+      } else {
+        const nextList = [...capturedPhotos, dataUrl];
+        setCapturedPhotos(nextList);
+
+        if (currentSlotIndex + 1 < totalSlots) {
+          setCurrentSlotIndex((prev) => prev + 1);
+        } else {
+          setTimeout(() => {
+            onCompleteCapture(nextList);
+          }, 800);
+        }
+      }
+    },
+    [isRetakeSingle, retakeSlotIndex, capturedPhotos, onCompleteCapture, currentSlotIndex, totalSlots]
+  );
+
+  const captureWithDslr = useCallback(async () => {
+    setIsCapturing(true);
+    setCaptureError('');
+    playShutterSound();
+    setIsFlashing(true);
+    setTimeout(() => setIsFlashing(false), 200);
+    try {
+      const { url } = await captureWithCamera();
+      const dataUrl = await loadPhotoAsDataUrl(url, { mirror: isMirror });
+      if (!mountedRef.current) return;
+      commitPhoto(dataUrl);
+    } catch (err) {
+      console.error('DSLR capture failed', err);
+      if (mountedRef.current) setCaptureError(err.message);
+    } finally {
+      if (mountedRef.current) setIsCapturing(false);
+    }
+  }, [isMirror, commitPhoto]);
+
   const captureCurrentFrame = useCallback(() => {
+    if (useDslr) {
+      captureWithDslr();
+      return;
+    }
+
     playShutterSound();
     setIsFlashing(true);
     setTimeout(() => setIsFlashing(false), 200);
@@ -162,37 +271,12 @@ export function CameraScreen({
       ctx.drawImage(videoRef.current, 0, 0, targetW, targetH);
     }
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
-
-    if (isRetakeSingle) {
-      const updated = [...capturedPhotos];
-      updated[retakeSlotIndex] = dataUrl;
-      onCompleteCapture(updated);
-    } else {
-      const nextList = [...capturedPhotos, dataUrl];
-      setCapturedPhotos(nextList);
-
-      if (currentSlotIndex + 1 < totalSlots) {
-        setCurrentSlotIndex((prev) => prev + 1);
-      } else {
-        setTimeout(() => {
-          onCompleteCapture(nextList);
-        }, 800);
-      }
-    }
-  }, [
-    isMirror,
-    isSimulatedStream,
-    isRetakeSingle,
-    retakeSlotIndex,
-    capturedPhotos,
-    onCompleteCapture,
-    currentSlotIndex,
-    totalSlots,
-  ]);
+    commitPhoto(canvas.toDataURL('image/jpeg', 0.95));
+  }, [useDslr, captureWithDslr, isMirror, isSimulatedStream, commitPhoto]);
 
   const startCountdown = () => {
-    if (countdown !== null) return;
+    if (countdown !== null || isCapturing || dslrState === 'checking') return;
+    setCaptureError('');
     let count = settings.countdownSeconds || 3;
     setCountdown(count);
     playCountdownBeep(false);
@@ -241,7 +325,7 @@ export function CameraScreen({
           </button>
 
           <button
-            onClick={startCamera}
+            onClick={restartCamera}
             title="Restart Kamera"
             className="border-[3px] border-black p-2 bg-white hover:bg-neutral-100 cursor-pointer"
           >
@@ -252,7 +336,17 @@ export function CameraScreen({
 
       <main className="my-auto py-4 max-w-5xl mx-auto w-full flex flex-col items-center">
         <div className="relative w-full aspect-[16/9] max-h-[65vh] bg-black border-[6px] border-black overflow-hidden flex items-center justify-center">
-          {isSimulatedStream ? (
+          {useDslr ? (
+            <img
+              ref={liveviewRef}
+              src={liveviewSrc}
+              onError={handleLiveviewError}
+              alt="Live view kamera DSLR"
+              className={`w-full h-full object-cover ${isMirror ? 'scale-x-[-1]' : ''}`}
+            />
+          ) : dslrState === 'checking' ? (
+            <div className="font-mono text-sm text-white">MENGHUBUNGKAN KAMERA DSLR...</div>
+          ) : isSimulatedStream ? (
             <canvas
               ref={fallbackCanvasRef}
               width={1920}
@@ -271,7 +365,9 @@ export function CameraScreen({
 
           <div className="absolute inset-0 pointer-events-none p-6 flex flex-col justify-between">
             <div className="flex justify-between items-start font-mono text-xs text-white drop-shadow-md">
-              <span className="bg-black/70 px-2 py-0.5 border border-white">REC // 1080P 300DPI</span>
+              <span className="bg-black/70 px-2 py-0.5 border border-white">
+                {useDslr ? 'LIVE VIEW // FOTO RESOLUSI PENUH' : 'REC // 1080P 300DPI'}
+              </span>
               <span className="bg-black/70 px-2 py-0.5 border border-white">
                 SLOT {currentSlotIndex + 1}/{totalSlots}
               </span>
@@ -287,8 +383,12 @@ export function CameraScreen({
             </div>
 
             <div className="flex justify-between items-end font-mono text-xs text-white drop-shadow-md">
-              <span className="bg-black/70 px-2 py-0.5 border border-white">CANON UVC / WEBCAM</span>
-              <span className="bg-black/70 px-2 py-0.5 border border-white">ASPECT 16:9 RAW</span>
+              <span className="bg-black/70 px-2 py-0.5 border border-white">
+                {useDslr ? `DSLR // ${dslrModel}` : 'WEBCAM / UVC'}
+              </span>
+              <span className="bg-black/70 px-2 py-0.5 border border-white">
+                {useDslr ? 'GPHOTO2' : 'ASPECT 16:9 RAW'}
+              </span>
             </div>
           </div>
 
@@ -300,7 +400,29 @@ export function CameraScreen({
             </div>
           )}
 
-          {isSimulatedStream && (
+          {isCapturing && (
+            <div className="absolute inset-0 bg-black/50 flex items-center justify-center z-20">
+              <div className="font-display text-4xl md:text-6xl text-white drop-shadow-[0_10px_20px_rgba(0,0,0,0.8)]">
+                TAHAN POSE...
+              </div>
+            </div>
+          )}
+
+          {wantDslr && dslrState === 'unavailable' && (
+            <div className="absolute top-14 left-4 right-4 bg-yellow-400 text-black border-[2px] border-black px-3 py-1 font-mono text-xs flex items-center gap-2 z-10">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>DSLR tidak tersedia, memakai webcam. {dslrError}</span>
+            </div>
+          )}
+
+          {captureError && (
+            <div className="absolute bottom-4 left-4 right-4 bg-[#ff0000] text-white border-[2px] border-black px-3 py-2 font-mono text-xs flex items-center gap-2 z-30">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>GAGAL MEMOTRET: {captureError} Tekan tombol foto untuk mencoba lagi.</span>
+            </div>
+          )}
+
+          {isSimulatedStream && !useDslr && (
             <div className="absolute bottom-4 left-4 bg-yellow-400 text-black border-[2px] border-black px-3 py-1 font-mono text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4" />
               <span>Mode Uji Kamera (Simulasi Video Aktif)</span>
@@ -331,11 +453,11 @@ export function CameraScreen({
 
           <button
             onClick={startCountdown}
-            disabled={countdown !== null}
+            disabled={countdown !== null || isCapturing || dslrState === 'checking'}
             className="brutal-btn-primary min-h-[64px] px-8 text-xl font-display flex items-center gap-3 cursor-pointer w-full sm:w-auto justify-center"
           >
             <Camera className="w-7 h-7" />
-            <span>{countdown !== null ? 'BERSIAP...' : 'AMBIL FOTO (3-2-1)'}</span>
+            <span>{countdown !== null || isCapturing ? 'BERSIAP...' : 'AMBIL FOTO (3-2-1)'}</span>
           </button>
         </div>
       </main>

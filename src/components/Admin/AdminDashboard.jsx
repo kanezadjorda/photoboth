@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Camera,
   Printer,
@@ -13,6 +13,7 @@ import {
 import { TemplateEditorModal } from './TemplateEditorModal.jsx';
 import { exportSessionsToCSV, saveSessionRecord } from '../../services/storage.js';
 import { markPaymentAsPaid } from '../../services/qris.js';
+import { getCameraStatus, liveviewUrl } from '../../services/cameraBridge.js';
 
 /**
  * AdminDashboard component (JavaScript)
@@ -35,12 +36,21 @@ export function AdminDashboard({
   const [testStream, setTestStream] = useState(null);
   const testVideoRef = useRef(null);
   const [cameraStatus, setCameraStatus] = useState('Memeriksa kamera...');
+  const [dslrLiveviewSrc, setDslrLiveviewSrc] = useState('');
+  const [dslrCheckNonce, setDslrCheckNonce] = useState(0);
 
   const [editingTemplate, setEditingTemplate] = useState(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
 
   const [formSettings, setFormSettings] = useState({ ...settings });
   const [settingsSavedBanner, setSettingsSavedBanner] = useState(false);
+  const isDslrSource = formSettings.cameraSource === 'gphoto2';
+
+  // Clearing src on detach closes the MJPEG connection so the bridge can stop live view.
+  const dslrLiveviewRef = useCallback((el) => {
+    if (!el) return undefined;
+    return () => el.removeAttribute('src');
+  }, []);
 
   useEffect(() => {
     async function getDevices() {
@@ -56,7 +66,35 @@ export function AdminDashboard({
   }, []);
 
   useEffect(() => {
-    if (activeTab !== 'devices') {
+    if (activeTab !== 'devices' || !isDslrSource) {
+      setDslrLiveviewSrc('');
+      return;
+    }
+    let cancelled = false;
+    setCameraStatus('Menghubungkan ke server kamera DSLR...');
+    getCameraStatus()
+      .then((status) => {
+        if (cancelled) return;
+        if (status.connected) {
+          setCameraStatus(`DSLR terhubung: ${status.cameras.map((c) => c.model).join(', ')}`);
+          setDslrLiveviewSrc(liveviewUrl());
+        } else {
+          setCameraStatus(status.error || 'Kamera DSLR tidak terdeteksi');
+          setDslrLiveviewSrc('');
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setCameraStatus(err.message);
+        setDslrLiveviewSrc('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, isDslrSource, dslrCheckNonce]);
+
+  useEffect(() => {
+    if (activeTab !== 'devices' || isDslrSource) {
       if (testStream) {
         testStream.getTracks().forEach((t) => t.stop());
         setTestStream(null);
@@ -100,7 +138,7 @@ export function AdminDashboard({
         testStream.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [activeTab, formSettings.selectedCameraDeviceId]);
+  }, [activeTab, isDslrSource, formSettings.selectedCameraDeviceId]);
 
   const handleTestPrint = () => {
     const testCanvas = document.createElement('canvas');
@@ -293,22 +331,65 @@ export function AdminDashboard({
 
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
                 <div className="md:col-span-7 aspect-[16/9] bg-black border-[4px] border-black relative overflow-hidden flex items-center justify-center">
-                  <video
-                    ref={testVideoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className={`w-full h-full object-cover ${
-                      formSettings.mirrorCamera ? 'scale-x-[-1]' : ''
-                    }`}
-                  />
+                  {isDslrSource ? (
+                    dslrLiveviewSrc ? (
+                      <img
+                        ref={dslrLiveviewRef}
+                        src={dslrLiveviewSrc}
+                        alt="Live view kamera DSLR"
+                        className={`w-full h-full object-cover ${
+                          formSettings.mirrorCamera ? 'scale-x-[-1]' : ''
+                        }`}
+                      />
+                    ) : (
+                      <div className="font-mono text-xs text-white p-4 text-center">LIVE VIEW DSLR TIDAK AKTIF</div>
+                    )
+                  ) : (
+                    <video
+                      ref={testVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={`w-full h-full object-cover ${
+                        formSettings.mirrorCamera ? 'scale-x-[-1]' : ''
+                      }`}
+                    />
+                  )}
                   <div className="absolute top-2 left-2 bg-black/80 text-white font-mono text-[10px] px-2 py-0.5 border border-white">
-                    LIVE RESOLUSI TERTINGGI // UVC
+                    {isDslrSource ? 'LIVE VIEW DSLR // GPHOTO2' : 'LIVE RESOLUSI TERTINGGI // UVC'}
                   </div>
                 </div>
 
                 <div className="md:col-span-5 space-y-4 font-mono text-xs">
                   <div>
+                    <label className="font-display text-xs uppercase block mb-1">SUMBER KAMERA:</label>
+                    <select
+                      value={formSettings.cameraSource || 'webcam'}
+                      onChange={(e) => {
+                        const updated = {
+                          ...formSettings,
+                          cameraSource: e.target.value,
+                        };
+                        setFormSettings(updated);
+                        onUpdateSettings(updated);
+                      }}
+                      className="brutal-input text-xs font-bold"
+                    >
+                      <option value="webcam">Webcam / UVC / HDMI Capture (browser)</option>
+                      <option value="gphoto2">Canon DSLR via USB (gphoto2, resolusi penuh)</option>
+                    </select>
+                  </div>
+
+                  {isDslrSource && (
+                    <button
+                      onClick={() => setDslrCheckNonce((n) => n + 1)}
+                      className="brutal-btn-secondary py-1.5 px-4 min-h-[40px] text-xs font-mono font-bold cursor-pointer w-full"
+                    >
+                      CEK ULANG KAMERA DSLR
+                    </button>
+                  )}
+
+                  <div className={isDslrSource ? 'hidden' : ''}>
                     <label className="font-display text-xs uppercase block mb-1">
                       PILIH PERANGKAT KAMERA (CANON / UVC):
                     </label>
@@ -337,8 +418,17 @@ export function AdminDashboard({
                     <div>
                       <strong>TIPS CANON DSLR DI MAC/WINDOWS:</strong>
                     </div>
+                    {isDslrSource ? (
+                      <p className="font-sans text-[11px] text-neutral-700">
+                        Mode gphoto2: sambungkan kamera lewat USB, jalankan <code>npm run camera</code> di Mac kiosk, lalu tutup Photos, Image Capture dan EOS Utility. Foto asli resolusi penuh disimpan di folder <code>captures/</code>. Jika DSLR tidak terdeteksi, kiosk otomatis memakai webcam.
+                      </p>
+                    ) : (
+                      <p className="font-sans text-[11px] text-neutral-700">
+                        Browser membaca kamera lewat sinyal UVC. Gunakan <em>HDMI Capture Card</em> (clean HDMI out) atau <em>Canon EOS Webcam Utility</em>. Untuk foto resolusi penuh lewat USB, pilih sumber <em>Canon DSLR via USB (gphoto2)</em>.
+                      </p>
+                    )}
                     <p className="font-sans text-[11px] text-neutral-700">
-                      Browser membaca kamera lewat sinyal UVC. Gunakan <em>HDMI Capture Card</em> (clean HDMI out) atau <em>Canon EOS Webcam Utility</em>. Pasang dummy battery dan matikan fitur auto-power off pada DSLR.
+                      Pasang dummy battery dan matikan fitur auto-power off pada DSLR.
                     </p>
                   </div>
 

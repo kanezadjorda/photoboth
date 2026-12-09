@@ -13,6 +13,7 @@ const DEFAULT_SETTINGS = {
   outputFolderName: 'C:/Users/Staff/Google Drive/Photobooth-Event-2026',
   driveFolderUrl: 'https://drive.google.com/drive/folders/photobooth-demo-public',
   printSessionIdOnPhoto: true,
+  cameraSource: 'webcam', // 'webcam' (getUserMedia) | 'gphoto2' (DSLR via server/camera-bridge.js)
   selectedCameraDeviceId: '',
   mirrorCamera: true,
   countdownSeconds: 3,
