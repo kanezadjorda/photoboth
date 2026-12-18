@@ -1,0 +1,37 @@
+appId: id.photobooth.kiosk
+productName: Photobooth
+artifactName: Photobooth-${version}-mac-${arch}.${ext}
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**
+  - electron/**
+  - server/**
+  - package.json
+
+# Relocatable gphoto2 + libgphoto2 from scripts/bundle-gphoto2-macos.sh
+extraResources:
+  - from: vendor/gphoto2
+    to: gphoto2
+
+npmRebuild: false
+
+mac:
+  category: public.app-category.photography
+  target:
+    - target: dmg
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  # No Apple Developer ID yet: ship unsigned. Gatekeeper asks once ("Open Anyway").
+  identity: null
+  hardenedRuntime: false
+  extendInfo:
+    NSCameraUsageDescription: Photobooth memakai kamera untuk live view dan memotret tamu.
+    LSMinimumSystemVersion: "15.0" # bundled Homebrew libraries are built for macOS 15
+
+dmg:
+  title: Photobooth ${version}

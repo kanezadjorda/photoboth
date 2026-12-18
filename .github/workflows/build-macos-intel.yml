@@ -1,0 +1,82 @@
+name: Build macOS Intel installer
+
+on:
+  push:
+    branches: [claude/electron-macos-intel]
+    tags: ['v*']
+    paths-ignore: ['docs/**', '**/*.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-intel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Intel runner: the bundled gphoto2/libgphoto2 must be x86_64 like the kiosk Mac.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ANALYTICS: 1
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      # Building libgphoto2 is the slow part; reuse it until the script changes.
+      - name: Restore gphoto2 bundle
+        id: gphoto2-cache
+        uses: actions/cache@v4
+        with:
+          path: vendor/gphoto2
+          key: gphoto2-bundle-macos15-x64-${{ hashFiles('scripts/bundle-gphoto2-macos.sh') }}-v1
+
+      - name: Bundle gphoto2 from Homebrew
+        if: steps.gphoto2-cache.outputs.cache-hit != 'true'
+        run: |
+          brew install gphoto2 dylibbundler
+          bash scripts/bundle-gphoto2-macos.sh vendor/gphoto2
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build app and installer
+        run: npm run dist:mac
+
+      - name: Check the packaged gphoto2 works without Homebrew
+        run: |
+          APP="$(ls -d release/mac*/Photobooth.app | head -1)"
+          R="$APP/Contents/Resources/gphoto2"
+          # Hide Homebrew's libgphoto2 so only the bundled copy can be loaded.
+          CELLAR="$(brew --cellar libgphoto2)"
+          if [ -d "$CELLAR" ]; then sudo mv "$CELLAR" "$RUNNER_TEMP/libgphoto2-hidden"; fi
+          CAMLIBS="$R/camlibs" IOLIBS="$R/iolibs" "$R/bin/gphoto2" --version | head -1
+          COUNT="$(CAMLIBS="$R/camlibs" IOLIBS="$R/iolibs" "$R/bin/gphoto2" --list-cameras | grep -c 'Canon EOS')"
+          echo "Canon EOS models supported: $COUNT"
+          test "$COUNT" -ge 50
+          file "$R/bin/gphoto2" "$APP/Contents/MacOS/Photobooth"
+          ls -lh release/*.dmg release/*.zip
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Photobooth-macos-intel
+          path: |
+            release/*.dmg
+            release/*.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub release (tags v* only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/*.dmg release/*.zip \
+            --title "Photobooth $GITHUB_REF_NAME" --generate-notes

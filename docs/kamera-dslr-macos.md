@@ -1,5 +1,8 @@
 # Kamera Canon DSLR lewat USB (gphoto2) di macOS
 
+> Memakai aplikasi desktop (Photobooth.app)? gphoto2 sudah dibundel di dalamnya; lihat
+> [aplikasi-desktop-macos.md](aplikasi-desktop-macos.md). Langkah 1 dan 3 di bawah tidak perlu.
+
 Mode ini memakai [libgphoto2](https://github.com/gphoto/libgphoto2) sebagai pengganti Canon EDSDK.
 Kiosk mendapat **live view** dari kamera dan **foto resolusi penuh** langsung dari sensor,
 bukan potongan frame video seperti mode webcam/HDMI capture.

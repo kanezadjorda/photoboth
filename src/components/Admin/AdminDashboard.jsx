@@ -420,7 +420,12 @@ export function AdminDashboard({
                     </div>
                     {isDslrSource ? (
                       <p className="font-sans text-[11px] text-neutral-700">
-                        Mode gphoto2: sambungkan kamera lewat USB, jalankan <code>npm run camera</code> di Mac kiosk, lalu tutup Photos, Image Capture dan EOS Utility. Foto asli resolusi penuh disimpan di folder <code>captures/</code>. Jika DSLR tidak terdeteksi, kiosk otomatis memakai webcam.
+                        {window.photoboothDesktop?.isDesktop ? (
+                          <>Mode gphoto2: sambungkan kamera lewat USB lalu tutup Photos, Image Capture dan EOS Utility. Foto asli resolusi penuh disimpan di <code>Gambar/Photobooth</code> (menu Photobooth → Buka Folder Foto Asli).</>
+                        ) : (
+                          <>Mode gphoto2: sambungkan kamera lewat USB, jalankan <code>npm run camera</code> di Mac kiosk, lalu tutup Photos, Image Capture dan EOS Utility. Foto asli resolusi penuh disimpan di folder <code>captures/</code>.</>
+                        )}{' '}
+                        Jika DSLR tidak terdeteksi, kiosk otomatis memakai webcam.
                       </p>
                     ) : (
                       <p className="font-sans text-[11px] text-neutral-700">

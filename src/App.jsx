@@ -18,6 +18,7 @@ import { FinishedScreen } from './components/Kiosk/FinishedScreen.jsx';
 import { AdminPinModal } from './components/Admin/AdminPinModal.jsx';
 import { AdminDashboard } from './components/Admin/AdminDashboard.jsx';
 import { PrintDocument } from './components/Shared/PrintDocument.jsx';
+import { printPage } from './utils/print.js';
 import { Monitor, Lock, RotateCcw } from 'lucide-react';
 
 /**
@@ -186,7 +187,7 @@ export default function App() {
 
   const handleReprintSession = (sessionToReprint) => {
     if (!sessionToReprint.compositePhotoUrl) return;
-    window.print();
+    printPage({ silent: settings.kioskPrintSilent });
   };
 
   const activeTemplate =

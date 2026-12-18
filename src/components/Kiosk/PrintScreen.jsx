@@ -3,6 +3,7 @@ import { Printer, Loader2 } from 'lucide-react';
 import { compositePhotoStrip } from '../../utils/compositor.js';
 import { playPrintFinishSound } from '../../utils/audio.js';
 import { formatPhotoFilename, saveSessionRecord } from '../../services/storage.js';
+import { printPage } from '../../utils/print.js';
 
 /**
  * PrintScreen component (JavaScript)
@@ -51,7 +52,8 @@ export function PrintScreen({
 
         if (settings.kioskPrintSilent) {
           try {
-            window.print();
+            // Copies are already rendered as separate pages by PrintDocument.
+            await printPage({ silent: true });
           } catch (e) {
             console.warn('Native window.print was dismissed or blocked', e);
           }

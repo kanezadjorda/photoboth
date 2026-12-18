@@ -11,9 +11,12 @@
  * operation goes through one queue: capture stops live view, shoots, downloads,
  * then live view resumes for whoever is still watching.
  *
- * Requires the gphoto2 command-line tool (macOS: `brew install gphoto2`).
+ * Requires the gphoto2 command-line tool (macOS: `brew install gphoto2`), or the
+ * bundle from scripts/bundle-gphoto2-macos.sh (the Electron app ships one).
  *
- * Environment:
+ * Run standalone with `npm run camera`, or import startCameraBridge() (Electron).
+ *
+ * Environment (standalone):
  *   CAMERA_BRIDGE_PORT      port to listen on (default 3001, bound to 127.0.0.1)
  *   PHOTO_DIR               where originals are saved (default ./captures)
  *   GPHOTO2_BIN             gphoto2 executable (default "gphoto2" on PATH)
@@ -23,19 +26,25 @@ import express from 'express';
 import { spawn, execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-const PORT = Number(process.env.CAMERA_BRIDGE_PORT || 3001);
-const HOST = '127.0.0.1';
-const GPHOTO2 = process.env.GPHOTO2_BIN || 'gphoto2';
-const PHOTO_DIR = path.resolve(process.env.PHOTO_DIR || 'captures');
-const CAPTURE_TARGET = process.env.GPHOTO2_CAPTURE_TARGET;
 const IS_MAC = process.platform === 'darwin';
 
 const LIVEVIEW_IDLE_STOP_MS = 3000;
 const CAPTURE_TIMEOUT_MS = 30000;
 const MAX_FRAME_BUFFER = 16 * 1024 * 1024;
 
-fs.mkdirSync(PHOTO_DIR, { recursive: true });
+const config = {
+  port: 3001,
+  host: '127.0.0.1',
+  gphoto2: 'gphoto2',
+  gphotoEnv: {}, // e.g. CAMLIBS / IOLIBS for a bundled libgphoto2
+  photoDir: path.resolve('captures'),
+  captureTarget: undefined,
+  staticDir: null, // serve the built kiosk (dist/) from the same origin
+};
+
+const childEnv = () => ({ ...process.env, ...config.gphotoEnv });
 
 const log = (...args) => console.log(`[camera ${new Date().toISOString()}]`, ...args);
 
@@ -45,7 +54,8 @@ const log = (...args) => console.log(`[camera ${new Date().toISOString()}]`, ...
 
 function runGphoto(args, timeoutMs) {
   return new Promise((resolve, reject) => {
-    execFile(GPHOTO2, args, { timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const opts = { timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024, env: childEnv() };
+    execFile(config.gphoto2, args, opts, (err, stdout, stderr) => {
       if (err) {
         const detail = String(stderr || stdout || '')
           .split('\n')
@@ -138,7 +148,10 @@ function createFrameParser(onFrame) {
 }
 
 function spawnLiveview() {
-  const proc = spawn(GPHOTO2, ['--capture-movie', '--stdout'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(config.gphoto2, ['--capture-movie', '--stdout'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: childEnv(),
+  });
   proc.intentionalStop = false;
   let stderrTail = '';
   let gotFrame = false;
@@ -226,9 +239,14 @@ function capturePhoto() {
 
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
     const base = `${stamp}-${Math.random().toString(36).slice(2, 7)}`;
-    const args = ['--capture-image-and-download', '--filename', path.join(PHOTO_DIR, `${base}.%C`), '--force-overwrite'];
-    if (CAPTURE_TARGET !== undefined && CAPTURE_TARGET !== '') {
-      args.unshift('--set-config', `capturetarget=${CAPTURE_TARGET}`);
+    const args = [
+      '--capture-image-and-download',
+      '--filename',
+      path.join(config.photoDir, `${base}.%C`),
+      '--force-overwrite',
+    ];
+    if (config.captureTarget !== undefined && config.captureTarget !== '') {
+      args.unshift('--set-config', `capturetarget=${config.captureTarget}`);
     }
 
     const started = Date.now();
@@ -238,7 +256,7 @@ function capturePhoto() {
       throw new Error(friendlyCaptureError(err.message));
     }
 
-    const files = (await fs.promises.readdir(PHOTO_DIR)).filter((f) => f.startsWith(base));
+    const files = (await fs.promises.readdir(config.photoDir)).filter((f) => f.startsWith(base));
     const jpg = files.find((f) => /\.jpe?g$/i.test(f));
     if (!jpg) {
       throw new Error(
@@ -272,7 +290,7 @@ async function getStatus() {
     connected: false,
     cameras: [],
     liveview: Boolean(lvProc),
-    photoDir: PHOTO_DIR,
+    photoDir: config.photoDir,
     error: null,
   };
   try {
@@ -283,7 +301,7 @@ async function getStatus() {
   } catch (err) {
     if (err.code === 'ENOENT') {
       status.installed = false;
-      status.error = 'gphoto2 belum terpasang. Jalankan: brew install gphoto2';
+      status.error = `gphoto2 tidak ditemukan (${config.gphoto2}). Jalankan: brew install gphoto2`;
     } else {
       status.error = err.message;
     }
@@ -295,66 +313,108 @@ async function getStatus() {
 // HTTP
 // ---------------------------------------------------------------------------
 
-const app = express();
+function createApp() {
+  const app = express();
 
-app.get('/api/camera/status', async (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  res.json(await getStatus());
-});
-
-app.get('/api/camera/liveview', (req, res) => {
-  res.writeHead(200, {
-    'Content-Type': 'multipart/x-mixed-replace; boundary=frame',
-    'Cache-Control': 'no-cache, no-store, must-revalidate',
-    Pragma: 'no-cache',
-    Connection: 'keep-alive',
+  app.get('/api/camera/status', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await getStatus());
   });
-  viewers.add(res);
-  clearTimeout(idleStopTimer);
-  if (lvProc && lastFrame) sendFrame(res, lastFrame);
-  ensureLiveview();
 
-  req.on('close', () => {
-    viewers.delete(res);
-    if (viewers.size === 0) {
-      clearTimeout(idleStopTimer);
-      idleStopTimer = setTimeout(() => {
-        if (viewers.size === 0) stopLiveview();
-      }, LIVEVIEW_IDLE_STOP_MS);
+  app.get('/api/camera/liveview', (req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'multipart/x-mixed-replace; boundary=frame',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      Pragma: 'no-cache',
+      Connection: 'keep-alive',
+    });
+    viewers.add(res);
+    clearTimeout(idleStopTimer);
+    if (lvProc && lastFrame) sendFrame(res, lastFrame);
+    ensureLiveview();
+
+    req.on('close', () => {
+      viewers.delete(res);
+      if (viewers.size === 0) {
+        clearTimeout(idleStopTimer);
+        idleStopTimer = setTimeout(() => {
+          if (viewers.size === 0) stopLiveview();
+        }, LIVEVIEW_IDLE_STOP_MS);
+      }
+    });
+  });
+
+  app.post('/api/camera/capture', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      res.json(await capturePhoto());
+    } catch (err) {
+      log('capture failed:', err.message);
+      res.status(500).json({ error: err.message });
+    } finally {
+      if (viewers.size > 0) ensureLiveview();
     }
   });
-});
 
-app.post('/api/camera/capture', async (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  try {
-    res.json(await capturePhoto());
-  } catch (err) {
-    log('capture failed:', err.message);
-    res.status(500).json({ error: err.message });
-  } finally {
-    if (viewers.size > 0) ensureLiveview();
-  }
-});
+  app.use('/api/camera/photos', express.static(config.photoDir, { maxAge: '1h' }));
 
-app.use('/api/camera/photos', express.static(PHOTO_DIR, { maxAge: '1h' }));
+  if (config.staticDir) app.use(express.static(config.staticDir));
 
-const server = app.listen(PORT, HOST, () => {
-  log(`bridge listening on http://${HOST}:${PORT}, saving photos to ${PHOTO_DIR}`);
-  getStatus().then((s) => {
-    if (!s.installed) log(s.error);
-    else if (s.connected) log('camera detected:', s.cameras.map((c) => c.model).join(', '));
-    else log('no camera detected yet:', s.error);
-  });
-});
-
-async function shutdown() {
-  log('shutting down');
-  for (const res of viewers) res.end();
-  viewers.clear();
-  await stopLiveview().catch(() => {});
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 2000).unref();
+  return app;
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+
+/**
+ * Starts the bridge. Resolves once listening.
+ * @param {Partial<typeof config>} options
+ * @returns {Promise<{url: string, photoDir: string, close: () => Promise<void>}>}
+ */
+export function startCameraBridge(options = {}) {
+  Object.assign(config, options);
+  config.photoDir = path.resolve(config.photoDir);
+  fs.mkdirSync(config.photoDir, { recursive: true });
+
+  return new Promise((resolve, reject) => {
+    const server = createApp().listen(config.port, config.host);
+    server.once('error', reject);
+    server.once('listening', () => {
+      const url = `http://${config.host}:${config.port}`;
+      log(`bridge listening on ${url}, gphoto2: ${config.gphoto2}, saving photos to ${config.photoDir}`);
+      getStatus().then((s) => {
+        if (!s.installed) log(s.error);
+        else if (s.connected) log('camera detected:', s.cameras.map((c) => c.model).join(', '));
+        else log('no camera detected yet:', s.error);
+      });
+
+      const close = async () => {
+        for (const res of viewers) res.end();
+        viewers.clear();
+        clearTimeout(idleStopTimer);
+        clearTimeout(restartTimer);
+        await stopLiveview().catch(() => {});
+        await new Promise((r) => {
+          server.close(() => r());
+          server.closeAllConnections?.();
+        });
+      };
+      resolve({ url, photoDir: config.photoDir, close });
+    });
+  });
+}
+
+// Standalone: `node server/camera-bridge.js` / `npm run camera`
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const bridge = await startCameraBridge({
+    port: Number(process.env.CAMERA_BRIDGE_PORT || 3001),
+    gphoto2: process.env.GPHOTO2_BIN || 'gphoto2',
+    photoDir: process.env.PHOTO_DIR || 'captures',
+    captureTarget: process.env.GPHOTO2_CAPTURE_TARGET,
+  });
+  const shutdown = async () => {
+    log('shutting down');
+    setTimeout(() => process.exit(0), 3000).unref();
+    await bridge.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
