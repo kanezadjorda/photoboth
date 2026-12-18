@@ -41,7 +41,11 @@ jobs:
       - name: Bundle gphoto2 from Homebrew
         if: steps.gphoto2-cache.outputs.cache-hit != 'true'
         run: |
-          brew install gphoto2 dylibbundler
+          # Intel macOS is a Homebrew Tier 3 platform: some dependencies build from
+          # source, and `brew link` can fail on a conflict with the runner's own Python
+          # even though everything we need installed. Check what we need instead.
+          brew install gphoto2 dylibbundler || echo "::warning::brew install exited non-zero; checking required formulae"
+          brew list --versions gphoto2 libgphoto2 dylibbundler
           bash scripts/bundle-gphoto2-macos.sh vendor/gphoto2
 
       - name: Install dependencies

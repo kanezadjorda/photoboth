@@ -20,7 +20,8 @@ fi
 command -v brew >/dev/null || { echo "Homebrew diperlukan: https://brew.sh" >&2; exit 1; }
 
 brew list --formula gphoto2 >/dev/null 2>&1 || brew install gphoto2
-command -v dylibbundler >/dev/null || brew install dylibbundler
+brew list --formula dylibbundler >/dev/null 2>&1 || brew install dylibbundler
+DYLIBBUNDLER="$(brew --prefix dylibbundler)/bin/dylibbundler"
 
 LIBGP="$(brew --prefix libgphoto2)"
 GPHOTO2_BIN="$(brew --prefix gphoto2)/bin/gphoto2"
@@ -40,7 +41,7 @@ FIX_ARGS=(-x "$OUT/bin/gphoto2")
 for f in "$OUT"/camlibs/*.so "$OUT"/iolibs/*.so; do
   FIX_ARGS+=(-x "$f")
 done
-dylibbundler -of -b -cd "${FIX_ARGS[@]}" -d "$OUT/lib" -p "@executable_path/../lib/"
+"$DYLIBBUNDLER" -of -b -cd "${FIX_ARGS[@]}" -d "$OUT/lib" -p "@executable_path/../lib/"
 
 # Nothing may still point into Homebrew, or the app breaks on a Mac without it.
 LEFTOVER="$(otool -L "$OUT"/bin/* "$OUT"/lib/* "$OUT"/camlibs/* "$OUT"/iolibs/* | grep -E '^[[:space:]]+(/usr/local|/opt/homebrew)' || true)"
