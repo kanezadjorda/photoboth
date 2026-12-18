@@ -18,7 +18,7 @@ jobs:
   build:
     # Intel runner: the bundled gphoto2/libgphoto2 must be x86_64 like the kiosk Mac.
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       HOMEBREW_NO_ANALYTICS: 1
@@ -40,7 +40,7 @@ jobs:
 
       - name: Install gphoto2 with Homebrew
         if: steps.gphoto2-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 60
+        timeout-minutes: 140
         run: |
           # Intel macOS is a Homebrew Tier 3 platform: some dependencies build from
           # source, and `brew link` can fail on a conflict with the runner's own Python
