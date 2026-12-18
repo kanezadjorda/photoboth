@@ -41,7 +41,13 @@ FIX_ARGS=(-x "$OUT/bin/gphoto2")
 for f in "$OUT"/camlibs/*.so "$OUT"/iolibs/*.so; do
   FIX_ARGS+=(-x "$f")
 done
-"$DYLIBBUNDLER" -of -b -cd "${FIX_ARGS[@]}" -d "$OUT/lib" -p "@executable_path/../lib/"
+# -s: where to resolve @rpath references; stdin closed so dylibbundler can never
+# sit waiting for someone to type a library path (it asks when it cannot find one).
+SEARCH_ARGS=(-s "$(brew --prefix)/lib")
+for formula in $(brew deps --installed gphoto2) gphoto2; do
+  [[ -d "$(brew --prefix "$formula")/lib" ]] && SEARCH_ARGS+=(-s "$(brew --prefix "$formula")/lib")
+done
+"$DYLIBBUNDLER" -of -b -cd "${SEARCH_ARGS[@]}" "${FIX_ARGS[@]}" -d "$OUT/lib" -p "@executable_path/../lib/" </dev/null
 
 # Nothing may still point into Homebrew, or the app breaks on a Mac without it.
 LEFTOVER="$(otool -L "$OUT"/bin/* "$OUT"/lib/* "$OUT"/camlibs/* "$OUT"/iolibs/* | grep -E '^[[:space:]]+(/usr/local|/opt/homebrew)' || true)"
